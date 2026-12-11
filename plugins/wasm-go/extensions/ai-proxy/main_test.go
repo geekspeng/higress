@@ -285,6 +285,10 @@ func TestOpenAI(t *testing.T) {
 	test.RunOpenAIPromoteThinkingOnEmptyStreamingTests(t)
 }
 
+func TestExternalMode(t *testing.T) {
+	test.RunExternalModeTests(t)
+}
+
 func TestQwen(t *testing.T) {
 	test.RunQwenParseConfigTests(t)
 	test.RunQwenOnHttpRequestHeadersTests(t)

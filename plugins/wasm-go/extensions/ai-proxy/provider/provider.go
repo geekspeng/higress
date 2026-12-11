@@ -349,6 +349,12 @@ type ProviderConfig struct {
 	// @Title zh-CN 基于OpenAI协议的自定义后端URL
 	// @Description zh-CN 仅适用于支持 openai 协议的服务。
 	openaiCustomUrl string `required:"false" yaml:"openaiCustomUrl" json:"openaiCustomUrl"`
+	// @Title zh-CN 外部模式
+	// @Description zh-CN 开启后只转发已配置的接口，请求按原协议转发，并清理发往上游的入站认证和身份请求头
+	externalMode bool `required:"false" yaml:"externalMode" json:"externalMode"`
+	// @Title zh-CN 上游认证方式
+	// @Description zh-CN 外部模式下发往上游的认证方式，可选 bearer、x-api-key、none，默认 bearer
+	upstreamAuthType string `required:"false" yaml:"upstreamAuthType" json:"upstreamAuthType"`
 	// @Title zh-CN Moonshot File ID
 	// @Description zh-CN 仅适用于Moonshot AI服务。Moonshot AI服务的文件ID，其内容用于补充AI请求上下文
 	moonshotFileId string `required:"false" yaml:"moonshotFileId" json:"moonshotFileId"`
@@ -616,6 +622,20 @@ func (c *ProviderConfig) FromJson(json gjson.Result) {
 	if c.protocol == "" {
 		c.protocol = protocolOpenAI
 	}
+	c.externalMode = json.Get("externalMode").Bool()
+	c.upstreamAuthType = strings.ToLower(json.Get("upstreamAuthType").String())
+	// 外部模式按原协议转发，不读取入站凭证
+	if c.externalMode {
+		c.protocol = protocolOriginal
+		if c.upstreamAuthType == "" {
+			c.upstreamAuthType = upstreamAuthTypeBearer
+		}
+		switch c.upstreamAuthType {
+		case upstreamAuthTypeBearer, upstreamAuthTypeApiKey, upstreamAuthTypeNone:
+		default:
+			c.upstreamAuthType = upstreamAuthTypeNone
+		}
+	}
 	contextJson := json.Get("context")
 	if contextJson.Exists() {
 		c.context = &ContextConfig{}
@@ -738,6 +758,11 @@ func (c *ProviderConfig) FromJson(json gjson.Result) {
 
 	c.capabilities = make(map[string]string)
 	for capability, pathJson := range json.Get("capabilities").Map() {
+		// messages 接口只在外部模式下允许配置
+		if capability == string(ApiNameAnthropicMessages) && c.externalMode {
+			c.capabilities[capability] = pathJson.String()
+			continue
+		}
 		// 过滤掉不受支持的能力
 		switch capability {
 		case string(ApiNameChatCompletion),
@@ -1200,6 +1225,10 @@ func (c *ProviderConfig) IsSupportedAPI(apiName ApiName) bool {
 }
 
 func (c *ProviderConfig) setDefaultCapabilities(capabilities map[string]string) {
+	// 外部模式只使用已配置的接口
+	if c.externalMode {
+		return
+	}
 	if c.capabilities == nil {
 		c.capabilities = make(map[string]string)
 	}
@@ -1375,6 +1404,18 @@ func (c *ProviderConfig) handleRequestHeaders(provider Provider, ctx wrapper.Htt
 	if c.basePath != "" && c.basePathHandling == basePathHandlingRemovePrefix {
 		removePrefixPath = strings.TrimPrefix(originPath, c.basePath)
 		headers.Set(":path", removePrefixPath)
+	}
+
+	if c.externalMode {
+		c.transformExternalRequestHeaders(ctx, apiName, headers)
+		saveOriginalRequestPathHeader(headers, originPath)
+		// 无请求体时不会进入请求体阶段，这里直接清理
+		if headers.Get("Content-Length") == "0" {
+			c.applyUpstreamAuth(ctx, headers)
+		}
+		headers.Del("Content-Length")
+		util.ReplaceRequestHeaders(headers)
+		return
 	}
 
 	if handler, ok := provider.(TransformRequestHeadersHandler); ok {
