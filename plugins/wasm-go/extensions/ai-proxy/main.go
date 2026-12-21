@@ -154,13 +154,19 @@ func parseOverrideRuleConfig(json gjson.Result, global config.PluginConfig, plug
 	return nil
 }
 
-func initContext(ctx wrapper.HttpContext) {
+func initContext(ctx wrapper.HttpContext, saveOriginalAuth bool) {
 	for header, ctxKey := range headersCtxKeyMapping {
 		value, _ := proxywasm.GetHttpRequestHeader(header)
 		ctx.SetContext(ctxKey, value)
 	}
 	for _, originHeader := range headerToOriginalHeaderMapping {
 		_ = proxywasm.RemoveHttpRequestHeader(originHeader)
+	}
+
+	// 外部模式不保存入站凭证，避免它被发往上游
+	if !saveOriginalAuth {
+		_ = proxywasm.RemoveHttpRequestHeader(util.HeaderOriginalAuth)
+		return
 	}
 
 	// Distinguish "first hop into this gateway" from "internal_redirect re-entry".
@@ -232,13 +238,17 @@ func onHttpRequestHeader(ctx wrapper.HttpContext, pluginConfig config.PluginConf
 	// Disable the route re-calculation since the plugin may modify some headers related to the chosen route.
 	ctx.DisableReroute()
 
-	initContext(ctx)
+	// 外部模式不保存入站凭证和原始地址，避免它们被写回请求头
+	externalMode := pluginConfig.GetProviderConfig().IsExternalMode()
+	initContext(ctx, !externalMode)
 
 	rawPath := ctx.Path()
 
-	defer func() {
-		saveContextsToHeaders(ctx)
-	}()
+	if !externalMode {
+		defer func() {
+			saveContextsToHeaders(ctx)
+		}()
+	}
 
 	path, _ := url.Parse(rawPath)
 	apiName := getApiName(path.Path)
@@ -279,6 +289,17 @@ func onHttpRequestHeader(ctx wrapper.HttpContext, pluginConfig config.PluginConf
 	}
 
 	ctx.SetContext(provider.CtxKeyApiName, apiName)
+
+	// 外部模式下，已识别但没有配置的接口不转发
+	if providerConfig.IsExternalMode() && apiName != "" && !providerConfig.IsSupportedAPI(apiName) {
+		_ = proxywasm.SendHttpResponse(
+			http.StatusNotFound,
+			util.CreateHeaders(util.HeaderContentType, util.MimeTypeTextPlain),
+			[]byte("api is not configured on this provider"),
+			-1,
+		)
+		return types.ActionPause
+	}
 
 	// Always remove the Accept-Encoding header to prevent the LLM from sending compressed responses,
 	// allowing plugins to inspect or modify the response correctly
@@ -391,9 +412,15 @@ func onHttpRequestBody(ctx wrapper.HttpContext, pluginConfig config.PluginConfig
 		return types.ActionPause
 	}
 
-	defer func() {
-		saveContextsToHeaders(ctx)
-	}()
+	// 外部模式在请求体阶段清理入站头，使请求头阶段的其他插件仍能读到身份
+	pluginConfig.GetProviderConfig().SanitizeExternalRequest(ctx)
+
+	// 外部模式不回写入站凭证和原始地址
+	if !pluginConfig.GetProviderConfig().IsExternalMode() {
+		defer func() {
+			saveContextsToHeaders(ctx)
+		}()
+	}
 
 	if handler, ok := activeProvider.(provider.RequestBodyHandler); ok {
 		apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
