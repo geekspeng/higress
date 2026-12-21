@@ -303,6 +303,7 @@ func RunOpenAIOnHttpRequestHeadersTests(t *testing.T) {
 		})
 
 		// 测试OpenAI请求头处理（语音转写接口）
+		// audio/transcriptions 不做请求体处理，跳过缓冲（返回 ActionContinue）
 		t.Run("openai audio transcriptions request headers", func(t *testing.T) {
 			host, status := test.NewTestHost(basicOpenAIConfig)
 			defer host.Reset()
@@ -315,7 +316,7 @@ func RunOpenAIOnHttpRequestHeadersTests(t *testing.T) {
 				{"Content-Type", "application/json"},
 			})
 
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.NotNil(t, requestHeaders)
@@ -330,6 +331,7 @@ func RunOpenAIOnHttpRequestHeadersTests(t *testing.T) {
 		})
 
 		// 测试OpenAI请求头处理（语音翻译接口）
+		// audio/translations 不做请求体处理，跳过缓冲（返回 ActionContinue）
 		t.Run("openai audio translations request headers", func(t *testing.T) {
 			host, status := test.NewTestHost(basicOpenAIConfig)
 			defer host.Reset()
@@ -342,7 +344,7 @@ func RunOpenAIOnHttpRequestHeadersTests(t *testing.T) {
 				{"Content-Type", "application/json"},
 			})
 
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.NotNil(t, requestHeaders)
@@ -456,7 +458,8 @@ func RunOpenAIOnHttpRequestHeadersTests(t *testing.T) {
 				{"Content-Type", "application/json"},
 			})
 
-			require.Equal(t, types.HeaderStopIteration, action)
+			// audio/transcriptions 不做请求体处理，跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.NotNil(t, requestHeaders)

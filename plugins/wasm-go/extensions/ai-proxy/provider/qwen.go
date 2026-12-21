@@ -164,12 +164,6 @@ func (m *qwenProvider) GetProviderType() string {
 
 func (m *qwenProvider) OnRequestHeaders(ctx wrapper.HttpContext, apiName ApiName) error {
 	m.config.handleRequestHeaders(m, ctx, apiName)
-
-	if m.config.protocol == protocolOriginal {
-		ctx.DontReadRequestBody()
-		return nil
-	}
-
 	return nil
 }
 

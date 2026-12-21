@@ -178,7 +178,7 @@ func Test_contentLengthExceedsLimit(t *testing.T) {
 }
 
 func Test_normalizeOpenAiRequestBody(t *testing.T) {
-	t.Run("stream_adds_include_usage", func(t *testing.T) {
+	t.Run("stream_missing_stream_options_inserts_include_usage", func(t *testing.T) {
 		in := []byte(`{"model":"x","stream":true}`)
 		got := normalizeOpenAiRequestBody(in, false)
 		if !gjson.GetBytes(got, "stream_options.include_usage").Bool() {
@@ -197,6 +197,13 @@ func Test_normalizeOpenAiRequestBody(t *testing.T) {
 		got := normalizeOpenAiRequestBody(in, false)
 		if gjson.GetBytes(got, "stream_options.include_usage").Bool() {
 			t.Fatalf("want include_usage false, got %s", string(got))
+		}
+	})
+	t.Run("stream_options_without_include_usage_inserts_include_usage", func(t *testing.T) {
+		in := []byte(`{"model":"x","stream":true,"stream_options":{"other":1}}`)
+		got := normalizeOpenAiRequestBody(in, false)
+		if !gjson.GetBytes(got, "stream_options.include_usage").Bool() {
+			t.Fatalf("want stream_options.include_usage true, got %s", string(got))
 		}
 	})
 	t.Run("stream_missing_no_stream_options", func(t *testing.T) {
@@ -241,7 +248,7 @@ func Test_needsClaudeResponseConversion(t *testing.T) {
 	if NeedsClaudeResponseConversionForTest(ctx) {
 		t.Fatal("expected false without context flag")
 	}
-	ctx.SetContext("needClaudeResponseConversion", true)
+	ctx.SetContext(provider.CtxKeyNeedClaudeResponseConversion, true)
 	if !NeedsClaudeResponseConversionForTest(ctx) {
 		t.Fatal("expected true when flag set")
 	}
@@ -357,6 +364,10 @@ func TestGeneric(t *testing.T) {
 	test.RunGenericParseConfigTests(t)
 	test.RunGenericOnHttpRequestHeadersTests(t)
 	test.RunGenericOnHttpRequestBodyTests(t)
+}
+
+func TestBodyBuffering(t *testing.T) {
+	test.RunBodyBufferingDecisionTests(t)
 }
 
 func TestKling(t *testing.T) {
@@ -500,7 +511,7 @@ func Test_normalizeOpenAiRequestBody_disableStreamUsageStats(t *testing.T) {
 			want:     `{"stream":true,"stream_options":{"include_usage":false},"model":"gpt-4"}`,
 		},
 		{
-			name:     "enabled (default) still injects include_usage",
+			name:     "enabled (default) inserts include_usage immediately",
 			input:    `{"stream":true,"model":"gpt-4"}`,
 			disabled: false,
 			want:     `{"stream":true,"model":"gpt-4","stream_options":{"include_usage":true}}`,

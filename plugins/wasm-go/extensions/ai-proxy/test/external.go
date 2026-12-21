@@ -89,7 +89,7 @@ func RunExternalModeTests(t *testing.T) {
 					require.Equal(t, types.OnPluginStartStatusOK, status)
 
 					action := host.CallOnHttpRequestHeaders(externalInboundHeaders(c[0]))
-					require.Equal(t, types.HeaderStopIteration, action)
+					require.Equal(t, types.ActionContinue, action)
 					require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(externalChatBody)))
 
 					headers := host.GetRequestHeaders()
@@ -111,11 +111,11 @@ func RunExternalModeTests(t *testing.T) {
 			require.Equal(t, types.OnPluginStartStatusOK, status)
 
 			action := host.CallOnHttpRequestHeaders(externalInboundHeaders("/v1/chat/completions"))
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 			headers := host.GetRequestHeaders()
-			require.True(t, test.HasHeader(headers, "X-Mse-Consumer"))
-			require.True(t, test.HasHeader(headers, "X-Mse-Credential"))
-			require.True(t, test.HasHeaderWithValue(headers, "Authorization", "Bearer platform-key"))
+			requireIdentityHeadersForRouteRemoval(t, headers)
+			require.True(t, test.HasHeaderWithValue(headers, "Authorization", "Bearer sk-upstream"))
+			requireNoInboundCredentialHeaders(t, headers)
 
 			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(externalChatBody)))
 			headers = host.GetRequestHeaders()
@@ -135,7 +135,7 @@ func RunExternalModeTests(t *testing.T) {
 				}
 			}
 			action := host.CallOnHttpRequestHeaders(inbound)
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 			headers := host.GetRequestHeaders()
 			require.True(t, test.HasHeaderWithValue(headers, ":path", "/custom/chat/completions"))
 			require.True(t, test.HasHeaderWithValue(headers, "X-Envoy-Original-Path", "/tz-extds01/v1/chat/completions"))
@@ -154,7 +154,7 @@ func RunExternalModeTests(t *testing.T) {
 			require.Equal(t, types.OnPluginStartStatusOK, status)
 
 			action := host.CallOnHttpRequestHeaders(externalInboundHeaders("/v1/chat/completions"))
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(externalChatBody)))
 			require.False(t, test.HasHeader(host.GetRequestHeaders(), "X-Envoy-Original-Path"))
 		})
@@ -167,7 +167,7 @@ func RunExternalModeTests(t *testing.T) {
 			require.Equal(t, types.OnPluginStartStatusOK, status)
 
 			action := host.CallOnHttpRequestHeaders(externalInboundHeaders("/v1/chat/completions"))
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(externalChatBody)))
 
 			headers := host.GetRequestHeaders()
@@ -185,7 +185,7 @@ func RunExternalModeTests(t *testing.T) {
 			require.Equal(t, types.OnPluginStartStatusOK, status)
 
 			action := host.CallOnHttpRequestHeaders(externalInboundHeaders("/v1/chat/completions"))
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 			require.Equal(t, types.ActionContinue, host.CallOnHttpRequestBody([]byte(externalChatBody)))
 
 			headers := host.GetRequestHeaders()
@@ -214,7 +214,7 @@ func RunExternalModeTests(t *testing.T) {
 				require.Equal(t, types.OnPluginStartStatusOK, status)
 
 				action := host.CallOnHttpRequestHeaders(externalInboundHeaders("/v1/chat/completions"))
-				require.Equal(t, types.HeaderStopIteration, action)
+				require.Equal(t, types.ActionContinue, action)
 				require.Nil(t, host.GetLocalResponse())
 			})
 		})
@@ -241,7 +241,8 @@ func RunExternalModeTests(t *testing.T) {
 				{"Content-Type", "application/json"},
 				{"X-Mse-Consumer", "user-1"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议无需读/改请求体，缓冲最小化后直接跳过请求体阶段
+			require.Equal(t, types.ActionContinue, action)
 			headers := host.GetRequestHeaders()
 			// 原生 original 协议不改写路径，也不清理入站请求头
 			require.True(t, test.HasHeaderWithValue(headers, ":path", "/v1/messages"))

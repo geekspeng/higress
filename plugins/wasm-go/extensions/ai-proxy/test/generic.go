@@ -115,7 +115,8 @@ func RunGenericOnHttpRequestHeadersTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// generic 自身从不读改请求体，无主流程 gate 时跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.True(t, test.HasHeaderWithValue(requestHeaders, ":authority", "generic.backend.internal"))
@@ -136,7 +137,8 @@ func RunGenericOnHttpRequestHeadersTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// 未知路径无请求体处理，跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.True(t, test.HasHeaderWithValue(requestHeaders, ":path", "/service/echo"))
@@ -154,7 +156,8 @@ func RunGenericOnHttpRequestHeadersTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// 未知路径无请求体处理，跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.True(t, test.HasHeaderWithValue(requestHeaders, ":path", "/custom/v1/echo"))

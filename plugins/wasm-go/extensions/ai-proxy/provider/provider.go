@@ -2,7 +2,6 @@ package provider
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -12,6 +11,7 @@ import (
 	"strconv"
 
 	"strings"
+	"unsafe"
 
 	"github.com/alibaba/higress/plugins/wasm-go/extensions/ai-proxy/util"
 	"github.com/alibaba/higress/plugins/wasm-go/pkg/pathutil"
@@ -524,17 +524,23 @@ type ProviderConfig struct {
 	// @Description zh-CN 通用的 Provider 服务域名配置，适用于所有 Provider。当配置此字段时，将优先使用此域名覆盖默认的硬编码域名。常用于代理服务器场景
 	providerDomain string `required:"false" yaml:"providerDomain" json:"providerDomain"`
 	// @Title zh-CN 空内容时提升思考为正文
-	// @Description zh-CN 开启后，若模型响应只包含 reasoning_content/thinking 而没有正文内容，将 reasoning 内容提升为正文内容返回，避免客户端收到空回复。
+	// @Description zh-CN 开启后，仅对 OpenAI 协议（protocol=openai）的 ChatCompletion 响应（流式与非流式）生效：若响应只包含 reasoning_content 而没有正文内容，将 reasoning 内容提升为正文返回，避免客户端收到空回复；original 协议保持原样透传。默认关闭。
 	promoteThinkingOnEmpty bool `required:"false" yaml:"promoteThinkingOnEmpty" json:"promoteThinkingOnEmpty"`
 	// @Title zh-CN 记录上游错误响应体
 	// @Description zh-CN 开启后，将上游 4xx/5xx 响应体以 warn 日志输出，便于排查 provider 兼容性问题。默认关闭，避免误记录敏感错误内容。
 	logUpstreamErrorResponseBody bool `required:"false" yaml:"logUpstreamErrorResponseBody" json:"logUpstreamErrorResponseBody"`
 	// @Title zh-CN HiClaw 模式
-	// @Description zh-CN 开启后同时启用 mergeConsecutiveMessages 和 promoteThinkingOnEmpty，适用于 HiClaw 多 Agent 协作场景。
+	// @Description zh-CN 开启后同时启用 mergeConsecutiveMessages 和 promoteThinkingOnEmpty（promoteThinkingOnEmpty 仅作用于 OpenAI 协议的 ChatCompletion 响应），适用于 HiClaw 多 Agent 协作场景。
 	hiclawMode bool `required:"false" yaml:"hiclawMode" json:"hiclawMode"`
 	// @Title zh-CN Provider 基础路径
 	// @Description zh-CN 当配置了此值时，各个 Provider 在改写请求路径时会将其添加到路径前面，例如配置"/api/ai"后，请求路径"/v1/chat/completions"会被改写为"/api/ai/v1/chat/completions"
 	providerBasePath string `required:"false" yaml:"providerBasePath" json:"providerBasePath"`
+	// @Title zh-CN 请求体缓冲上限
+	// @Description zh-CN 插件需要读取或改写请求体时允许的最大请求体大小，单位为字节。请求超过该上限时返回 413。默认值为 0，表示未配置，沿用内置上限 100MiB。
+	maxRequestBodyBytes uint32 `required:"false" yaml:"maxRequestBodyBytes" json:"maxRequestBodyBytes"`
+	// @Title zh-CN 响应体缓冲上限
+	// @Description zh-CN 插件需要读取或改写响应体时允许的最大响应体大小，单位为字节。响应超过该上限时会被中断。默认值为 0，表示未配置，沿用内置上限 100MiB。
+	maxResponseBodyBytes uint32 `required:"false" yaml:"maxResponseBodyBytes" json:"maxResponseBodyBytes"`
 }
 
 func (c *ProviderConfig) GetId() string {
@@ -813,6 +819,8 @@ func (c *ProviderConfig) FromJson(json gjson.Result) {
 		c.promoteThinkingOnEmpty = true
 	}
 	c.providerBasePath = json.Get("providerBasePath").String()
+	c.maxRequestBodyBytes = uint32(json.Get("maxRequestBodyBytes").Uint())
+	c.maxResponseBodyBytes = uint32(json.Get("maxResponseBodyBytes").Uint())
 }
 
 func (c *ProviderConfig) Validate() error {
@@ -957,6 +965,18 @@ func (c *ProviderConfig) GetPromoteThinkingOnEmpty() bool {
 
 func (c *ProviderConfig) GetLogUpstreamErrorResponseBody() bool {
 	return c.logUpstreamErrorResponseBody
+}
+
+func (c *ProviderConfig) GetMaxRequestBodyBytes() uint32 {
+	return c.maxRequestBodyBytes
+}
+
+func (c *ProviderConfig) GetMaxResponseBodyBytes() uint32 {
+	return c.maxResponseBodyBytes
+}
+
+func (c *ProviderConfig) HasCustomSettings() bool {
+	return len(c.customSettings) > 0
 }
 
 func (c *ProviderConfig) ReplaceByCustomSettings(body []byte) ([]byte, error) {
@@ -1131,25 +1151,34 @@ func isDeveloperRoleSupported(providerType string) bool {
 
 // convertDeveloperRoleToSystem converts "developer" roles to "system" role in the request body.
 // This is used for providers that don't support the "developer" role.
+// It rewrites only the matching role members: unmarshalling the whole body into
+// chatCompletionRequest grows the message slice one element at a time, which
+// exhausts the wasm VM memory on requests carrying a large conversation history.
 func convertDeveloperRoleToSystem(body []byte) ([]byte, error) {
-	request := &chatCompletionRequest{}
-	if err := json.Unmarshal(body, request); err != nil {
-		return body, fmt.Errorf("unable to unmarshal request for developer role conversion: %v", err)
+	if len(body) == 0 {
+		return body, nil
+	}
+	// gjson.GetBytes copies the matched raw (here the whole messages array) into a
+	// new string; gjson.Get over a zero-copy string view only returns substrings of body.
+	messages := gjson.Get(unsafe.String(unsafe.SliceData(body), len(body)), "messages")
+	if !messages.IsArray() {
+		return body, nil
 	}
 
-	converted := false
-	for i := range request.Messages {
-		if request.Messages[i].Role == roleDeveloper {
-			request.Messages[i].Role = roleSystem
-			converted = true
+	result := body
+	var err error
+	messages.ForEach(func(key, value gjson.Result) bool {
+		if value.Get("role").String() != roleDeveloper {
+			return true
 		}
+		result, err = sjson.SetBytes(result, fmt.Sprintf("messages.%d.role", key.Int()), roleSystem)
+		return err == nil
+	})
+	if err != nil {
+		return body, fmt.Errorf("unable to convert developer role: %v", err)
 	}
 
-	if converted {
-		return json.Marshal(request)
-	}
-
-	return body, nil
+	return result, nil
 }
 
 func ExtractStreamingEvents(ctx wrapper.HttpContext, chunk []byte) []StreamEvent {
@@ -1278,7 +1307,7 @@ func (c *ProviderConfig) handleRequestBody(
 
 	// handle claude protocol input - auto-detect based on conversion marker
 	// If main.go detected a Claude request that needs conversion, convert the body
-	needClaudeConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
+	needClaudeConversion := NeedsClaudeResponseConversion(ctx)
 	if needClaudeConversion {
 		// Extract thinking config from original Claude body before conversion,
 		// so downstream providers (OpenRouter, ZhipuAI) can access it.
@@ -1299,7 +1328,7 @@ func (c *ProviderConfig) handleRequestBody(
 		converter := &ClaudeToOpenAIConverter{}
 		body, err = converter.ConvertClaudeRequestToOpenAIWithOptions(body, ClaudeToOpenAIConvertOptions{
 			PreserveMessageReasoningContent: c.supportsMessageReasoningContent(),
-			DisableStreamUsageStats:          c.disableStreamUsageStats,
+			DisableStreamUsageStats:         c.disableStreamUsageStats,
 		})
 		if err != nil {
 			return types.ActionContinue, fmt.Errorf("failed to convert claude request to openai: %v", err)
@@ -1427,10 +1456,9 @@ func (c *ProviderConfig) handleRequestHeaders(provider Provider, ctx wrapper.Htt
 	if c.externalMode {
 		c.transformExternalRequestHeaders(ctx, apiName, headers)
 		saveOriginalRequestPathHeader(headers, originPath)
-		// 无请求体时不会进入请求体阶段，这里直接清理
-		if headers.Get("Content-Length") == "0" {
-			c.applyUpstreamAuth(ctx, headers)
-		}
+		// 外部模式在请求头阶段完成入站凭证清理与上游凭证注入，
+		// 不再依赖请求体阶段回调，因此无需为此强制缓冲请求体。
+		c.applyUpstreamAuth(ctx, headers)
 		headers.Del("Content-Length")
 		util.ReplaceRequestHeaders(headers)
 		return
@@ -1502,6 +1530,9 @@ func (c *ProviderConfig) defaultTransformRequestBody(ctx wrapper.HttpContext, ap
 	ctx.SetContext(ctxKeyOriginalRequestModel, model)
 	mappedModel := getMappedModel(model, c.modelMapping)
 	ctx.SetContext(ctxKeyFinalRequestModel, mappedModel)
+	if mappedModel == model {
+		return body, nil
+	}
 	return sjson.SetBytes(body, "model", mappedModel)
 }
 

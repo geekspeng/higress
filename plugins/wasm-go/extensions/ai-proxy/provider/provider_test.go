@@ -1,10 +1,12 @@
 package provider
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
@@ -820,4 +822,55 @@ func TestStripClaudeInternalMessageFields(t *testing.T) {
 	assert.Equal(t, "reasoning", gjson.GetBytes(preserved, "messages.0.reasoning_content").String())
 	assert.False(t, gjson.GetBytes(preserved, "messages.0.reasoning_signature").Exists())
 	assert.False(t, gjson.GetBytes(preserved, "messages.0.claude_content_blocks").Exists())
+}
+
+func TestProviderConfig_DefaultTransformRequestBody(t *testing.T) {
+	initClaudeStreamTestHost(t)
+
+	t.Run("unmapped_model_returns_input_slice", func(t *testing.T) {
+		conf := ProviderConfig{}
+		ctx := newMapCtx()
+		body := []byte(`{"model":"qwen3","stream":false,"messages":[{"role":"user","content":"hello"}]}`)
+
+		got, err := conf.defaultTransformRequestBody(ctx, ApiNameChatCompletion, body)
+		require.NoError(t, err)
+		assert.Equal(t, reflect.ValueOf(body).Pointer(), reflect.ValueOf(got).Pointer())
+		assert.Equal(t, "qwen3", ctx.GetContext(ctxKeyOriginalRequestModel))
+		assert.Equal(t, "qwen3", ctx.GetContext(ctxKeyFinalRequestModel))
+		assert.Equal(t, false, ctx.GetContext(ctxKeyIsStreaming))
+	})
+
+	t.Run("mapped_model_rewrites_body", func(t *testing.T) {
+		conf := ProviderConfig{modelMapping: map[string]string{"qwen3": "qwen-max"}}
+		ctx := newMapCtx()
+		body := []byte(`{"model":"qwen3","messages":[{"role":"user","content":"hello"}]}`)
+
+		got, err := conf.defaultTransformRequestBody(ctx, ApiNameChatCompletion, body)
+		require.NoError(t, err)
+		assert.NotEqual(t, reflect.ValueOf(body).Pointer(), reflect.ValueOf(got).Pointer())
+		assert.Equal(t, "qwen-max", gjson.GetBytes(got, "model").String())
+		assert.Equal(t, "qwen3", ctx.GetContext(ctxKeyOriginalRequestModel))
+		assert.Equal(t, "qwen-max", ctx.GetContext(ctxKeyFinalRequestModel))
+	})
+
+	t.Run("identity_mapping_returns_input_slice", func(t *testing.T) {
+		conf := ProviderConfig{modelMapping: map[string]string{"*": "qwen3"}}
+		ctx := newMapCtx()
+		body := []byte(`{"model":"qwen3","messages":[]}`)
+
+		got, err := conf.defaultTransformRequestBody(ctx, ApiNameChatCompletion, body)
+		require.NoError(t, err)
+		assert.Equal(t, reflect.ValueOf(body).Pointer(), reflect.ValueOf(got).Pointer())
+	})
+
+	t.Run("missing_model_returns_input_slice", func(t *testing.T) {
+		conf := ProviderConfig{}
+		ctx := newMapCtx()
+		body := []byte(`{"messages":[]}`)
+
+		got, err := conf.defaultTransformRequestBody(ctx, ApiNameChatCompletion, body)
+		require.NoError(t, err)
+		assert.Equal(t, reflect.ValueOf(body).Pointer(), reflect.ValueOf(got).Pointer())
+		assert.False(t, gjson.GetBytes(got, "model").Exists())
+	})
 }

@@ -54,8 +54,8 @@ func saveOriginalRequestPathHeader(headers http.Header, originPath string) {
 	headers.Set(util.HeaderOriginalPath, originPath)
 }
 
-// applyUpstreamAuth 清理入站认证与网关内部请求头，再按配置注入上游凭证。
-// 身份请求头由外部服务路由在转发前删除。
+// applyUpstreamAuth 在外部模式请求头阶段清理入站认证与网关内部请求头，
+// 再按配置注入上游凭证。身份请求头由外部服务路由在转发前删除。
 func (c *ProviderConfig) applyUpstreamAuth(ctx wrapper.HttpContext, headers http.Header) {
 	removeInboundCredentials(headers, c.authHeaderKey)
 
@@ -72,17 +72,6 @@ func (c *ProviderConfig) applyUpstreamAuth(ctx wrapper.HttpContext, headers http
 		return
 	}
 	util.OverwriteRequestAuthorizationHeader(headers, "Bearer "+token)
-}
-
-// SanitizeExternalRequest 在请求体阶段清理发往上游的入站头并注入上游凭证。
-// 放在请求体阶段执行，使请求头阶段的其他插件仍能读到用户身份。
-func (c *ProviderConfig) SanitizeExternalRequest(ctx wrapper.HttpContext) {
-	if !c.externalMode {
-		return
-	}
-	headers := util.GetRequestHeaders()
-	c.applyUpstreamAuth(ctx, headers)
-	util.ReplaceRequestHeaders(headers)
 }
 
 // removeInboundCredentials 删除入站的认证和网关内部请求头

@@ -1167,7 +1167,8 @@ func RunAzureBasePathHandlingTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议下 ChatCompletion 请求纯透传，跳过 body 缓冲
+			require.Equal(t, types.ActionContinue, action)
 
 			// 在 Headers 阶段后验证 path（此时 handleRequestHeaders 已执行）
 			headersAfterHeaderStage := host.GetRequestHeaders()
@@ -1257,7 +1258,8 @@ func RunAzureBasePathHandlingTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议下 ChatCompletion 请求纯透传，跳过 body 缓冲
+			require.Equal(t, types.ActionContinue, action)
 
 			// 执行 Body 阶段
 			requestBody := `{"model": "gpt-4", "messages": [{"role": "user", "content": "Hello"}]}`
@@ -1289,7 +1291,8 @@ func RunAzureBasePathHandlingTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议下 ChatCompletion 请求纯透传，跳过 body 缓冲
+			require.Equal(t, types.ActionContinue, action)
 
 			// 设置请求体（包含自定义字段）
 			requestBody := `{
@@ -1342,7 +1345,8 @@ func RunAzureBasePathHandlingTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议下 ChatCompletion 请求纯透传，跳过 body 缓冲
+			require.Equal(t, types.ActionContinue, action)
 
 			// 执行 Body 阶段
 			requestBody := `{"model": "gpt-4", "messages": [{"role": "user", "content": "Hello"}]}`

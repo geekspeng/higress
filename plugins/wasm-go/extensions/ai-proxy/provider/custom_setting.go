@@ -122,16 +122,19 @@ func (c *CustomSetting) AdjustWithProtocol(protocol string) {
 }
 
 func ReplaceByCustomSettings(body []byte, settings []CustomSetting) ([]byte, error) {
+	if len(settings) == 0 {
+		return body, nil
+	}
+	result := body
 	var err error
-	strBody := string(body)
 	for _, setting := range settings {
-		if !setting.overwrite && gjson.Get(strBody, setting.name).Exists() {
+		if !setting.overwrite && gjson.GetBytes(result, setting.name).Exists() {
 			continue
 		}
-		strBody, err = sjson.SetRaw(strBody, setting.name, setting.value)
+		result, err = sjson.SetRawBytes(result, setting.name, []byte(setting.value))
 		if err != nil {
 			break
 		}
 	}
-	return []byte(strBody), err
+	return result, err
 }

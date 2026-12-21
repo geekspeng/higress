@@ -226,7 +226,8 @@ func RunGaladrielOnHttpRequestHeadersTests(t *testing.T) {
 				{"Content-Type", "application/json"},
 			})
 
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议下 ChatCompletion 请求纯透传，跳过 body 缓冲
+			require.Equal(t, types.ActionContinue, action)
 
 			// 验证 ApiName 是否正确识别 (通过 logs 或者行为)
 			// 这里我们主要依靠覆盖率来确认 GetApiName 被调用
@@ -248,8 +249,8 @@ func RunGaladrielOnHttpRequestHeadersTests(t *testing.T) {
 				{":method", "GET"},
 			})
 
-			// Current ai-proxy header handling buffers requests for body-aware providers.
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议下 models 接口纯透传，跳过 body 缓冲
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			hostValue, _ := test.GetHeaderValue(requestHeaders, ":authority")
@@ -269,8 +270,8 @@ func RunGaladrielOnHttpRequestHeadersTests(t *testing.T) {
 				{":method", "GET"},
 			})
 
-			// Current ai-proxy header handling buffers requests for body-aware providers.
-			require.Equal(t, types.HeaderStopIteration, action)
+			// original 协议 + 不支持的 apiName：不再缓冲请求体，请求头阶段直接透传
+			require.Equal(t, types.ActionContinue, action)
 		})
 	})
 }

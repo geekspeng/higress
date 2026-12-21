@@ -126,7 +126,7 @@ func (b *bedrockProvider) OnStreamingResponseBody(ctx wrapper.HttpContext, name 
 }
 
 func (b *bedrockProvider) convertEventFromBedrockToOpenAI(ctx wrapper.HttpContext, bedrockEvent ConverseStreamEvent) ([]byte, error) {
-	needClaudeResponseConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
+	needClaudeResponseConversion := NeedsClaudeResponseConversion(ctx)
 	choices := make([]chatCompletionChoice, 0)
 	chatChoice := chatCompletionChoice{
 		Delta: &chatMessage{},
@@ -1079,8 +1079,7 @@ func (b *bedrockProvider) buildChatCompletionResponse(ctx wrapper.HttpContext, b
 		}
 	}
 	if ctx != nil {
-		needClaudeResponseConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-		if needClaudeResponseConversion && len(claudeContent) > 0 {
+		if NeedsClaudeResponseConversion(ctx) && len(claudeContent) > 0 {
 			ctx.SetContext(ctxKeyClaudeNativeResponseContent, claudeContent)
 		}
 	}

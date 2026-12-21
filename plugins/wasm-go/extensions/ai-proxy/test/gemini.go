@@ -1163,6 +1163,20 @@ func RunGeminiGetImageURLTests(t *testing.T) {
 			// 由于需要获取外部图片，应该返回ActionPause
 			require.Equal(t, types.ActionPause, action)
 
+			// 验证外部服务交互：应当为图片 URL 发起 HTTP callout
+			// callout 属性在模拟响应后会被测试框架清理，因此需要在模拟响应前断言
+			callouts := host.GetHttpCalloutAttributes()
+			hasExternalServiceCall := false
+			for _, callout := range callouts {
+				for _, header := range callout.Headers {
+					if header[0] == ":path" && strings.Contains(header[1], "test-image.jpg") {
+						hasExternalServiceCall = true
+						break
+					}
+				}
+			}
+			require.True(t, hasExternalServiceCall, "Should have external service interaction for image URL")
+
 			// 模拟外部HTTP调用响应（图片获取成功）
 			imageResponseHeaders := [][2]string{
 				{":status", "200"},
@@ -1170,17 +1184,6 @@ func RunGeminiGetImageURLTests(t *testing.T) {
 			}
 			imageResponseBody := []byte("fake-image-data")
 			host.CallOnHttpCall(imageResponseHeaders, imageResponseBody)
-
-			// 验证外部服务交互
-			debugLogs := host.GetDebugLogs()
-			hasExternalServiceLogs := false
-			for _, log := range debugLogs {
-				if strings.Contains(log, "image") || strings.Contains(log, "fetch") || strings.Contains(log, "external") {
-					hasExternalServiceLogs = true
-					break
-				}
-			}
-			require.True(t, hasExternalServiceLogs, "Should have external service interaction logs")
 		})
 
 		// 测试gemini外部服务交互（多个图片URL获取）
@@ -1214,6 +1217,20 @@ func RunGeminiGetImageURLTests(t *testing.T) {
 			// 由于需要获取多个外部图片，应该返回ActionPause
 			require.Equal(t, types.ActionPause, action)
 
+			// 验证多个外部服务交互：应当为两张图片 URL 分别发起 HTTP callout
+			// callout 属性在模拟响应后会被测试框架清理，因此需要在模拟响应前断言
+			callouts := host.GetHttpCalloutAttributes()
+			fetchedPaths := map[string]bool{}
+			for _, callout := range callouts {
+				for _, header := range callout.Headers {
+					if header[0] == ":path" {
+						fetchedPaths[header[1]] = true
+					}
+				}
+			}
+			require.True(t, fetchedPaths["/image1.jpg"], "Should fetch first image URL")
+			require.True(t, fetchedPaths["/image2.jpg"], "Should fetch second image URL")
+
 			// 模拟第一个图片的HTTP调用响应
 			image1ResponseHeaders := [][2]string{
 				{":status", "200"},
@@ -1229,17 +1246,6 @@ func RunGeminiGetImageURLTests(t *testing.T) {
 			}
 			image2ResponseBody := []byte("fake-image-2-data")
 			host.CallOnHttpCall(image2ResponseHeaders, image2ResponseBody)
-
-			// 验证多个外部服务交互
-			debugLogs := host.GetDebugLogs()
-			hasMultipleImageLogs := false
-			for _, log := range debugLogs {
-				if strings.Contains(log, "image") && (strings.Contains(log, "1") || strings.Contains(log, "2")) {
-					hasMultipleImageLogs = true
-					break
-				}
-			}
-			require.True(t, hasMultipleImageLogs, "Should have multiple image external service interaction logs")
 		})
 
 		// 测试gemini外部服务交互（图片获取失败）

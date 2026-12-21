@@ -153,18 +153,23 @@ func (m *minimaxProvider) handleRequestBodyByChatCompletionV2(body []byte, heade
 }
 
 func (m *minimaxProvider) TransformResponseHeaders(ctx wrapper.HttpContext, apiName ApiName, headers http.Header) {
-	// Skip OnStreamingResponseBody() and OnResponseBody() when using the original protocol
-	// or when the model corresponds to the chat completion V2 interface.
-	if m.config.protocol == protocolOriginal || minimaxApiTypePro != m.config.minimaxApiType {
+	// original 协议和非 Pro（V2）模式默认透传响应，不进入 Pro 响应转换。
+	// 但 V2 的响应格式本身与 OpenAI 兼容；当 OpenAI 协议下开启
+	// promoteThinkingOnEmpty 且当前是 ChatCompletion 时，需要读取响应体，
+	// 此时不能提前 DontReadResponseBody，否则 onHttpResponseBody /
+	// onStreamingResponseBody 不会被调用。V2 的响应处理函数会原样返回，
+	// 由主流程完成 reasoning_content -> content 提升。
+	if m.config.protocol == protocolOriginal ||
+		(minimaxApiTypePro != m.config.minimaxApiType && !m.config.ShouldPromoteThinkingOnEmpty(apiName)) {
 		ctx.DontReadResponseBody()
-	} else {
-		headers.Del("Content-Length")
+		return
 	}
+	headers.Del("Content-Length")
 }
 
-// OnStreamingResponseBody handles streaming response chunks from the Minimax service only for requests using the OpenAI protocol and corresponding to the chat completion Pro API.
+// OnStreamingResponseBody handles streaming response chunks from the Minimax service only for requests using the OpenAI protocol and corresponding to the chat completion Pro API. V2 responses are already OpenAI-compatible and pass through unchanged so the main flow can apply promoteThinkingOnEmpty.
 func (m *minimaxProvider) OnStreamingResponseBody(ctx wrapper.HttpContext, name ApiName, chunk []byte, isLastChunk bool) ([]byte, error) {
-	if name != ApiNameChatCompletion {
+	if name != ApiNameChatCompletion || minimaxApiTypePro != m.config.minimaxApiType {
 		return chunk, nil
 	}
 	if len(chunk) == 0 && !isLastChunk {
@@ -202,9 +207,9 @@ func (m *minimaxProvider) OnStreamingResponseBody(ctx wrapper.HttpContext, name 
 	return []byte(modifiedResponseChunk), nil
 }
 
-// TransformResponseBody handles the final response body from the Minimax service only for requests using the OpenAI protocol and corresponding to the chat completion Pro API.
+// TransformResponseBody handles the final response body from the Minimax service only for requests using the OpenAI protocol and corresponding to the chat completion Pro API. V2 responses are already OpenAI-compatible and pass through unchanged so the main flow can apply promoteThinkingOnEmpty.
 func (m *minimaxProvider) TransformResponseBody(ctx wrapper.HttpContext, apiName ApiName, body []byte) ([]byte, error) {
-	if apiName != ApiNameChatCompletion {
+	if apiName != ApiNameChatCompletion || minimaxApiTypePro != m.config.minimaxApiType {
 		return body, nil
 	}
 	minimaxResp := &minimaxChatCompletionProResp{}

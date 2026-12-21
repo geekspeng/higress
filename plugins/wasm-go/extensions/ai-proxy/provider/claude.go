@@ -810,8 +810,7 @@ func (c *claudeProvider) responseClaude2OpenAI(ctx wrapper.HttpContext, origResp
 		}
 	}
 	if ctx != nil {
-		needClaudeResponseConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-		if needClaudeResponseConversion && len(nativeContent) > 0 {
+		if NeedsClaudeResponseConversion(ctx) && len(nativeContent) > 0 {
 			ctx.SetContext(ctxKeyClaudeNativeResponseContent, nativeContent)
 		}
 	}
@@ -892,8 +891,7 @@ func (c *claudeProvider) streamResponseClaude2OpenAI(ctx wrapper.HttpContext, or
 		return c.createChatCompletionResponse(ctx, origResponse, choice)
 
 	case "content_block_start":
-		needClaudeResponseConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-		if needClaudeResponseConversion && origResponse.ContentBlock != nil && origResponse.ContentBlock.Type == "redacted_thinking" {
+		if NeedsClaudeResponseConversion(ctx) && origResponse.ContentBlock != nil && origResponse.ContentBlock.Type == "redacted_thinking" {
 			var index int
 			if origResponse.Index != nil {
 				index = *origResponse.Index
@@ -959,8 +957,7 @@ func (c *claudeProvider) streamResponseClaude2OpenAI(ctx wrapper.HttpContext, or
 		// Handle thinking_delta
 		if origResponse.Delta != nil && origResponse.Delta.Type == "thinking_delta" {
 			delta := &chatMessage{Reasoning: origResponse.Delta.Thinking}
-			needClaudeResponseConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-			if needClaudeResponseConversion {
+			if NeedsClaudeResponseConversion(ctx) {
 				delta.ClaudeContentBlockIndex = &index
 			}
 			choice := chatCompletionChoice{
@@ -970,8 +967,7 @@ func (c *claudeProvider) streamResponseClaude2OpenAI(ctx wrapper.HttpContext, or
 			return c.createChatCompletionResponse(ctx, origResponse, choice)
 		}
 		if origResponse.Delta != nil && origResponse.Delta.Type == "signature_delta" {
-			needClaudeResponseConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-			if !needClaudeResponseConversion {
+			if !NeedsClaudeResponseConversion(ctx) {
 				return nil
 			}
 			choice := chatCompletionChoice{
@@ -1021,8 +1017,7 @@ func (c *claudeProvider) streamResponseClaude2OpenAI(ctx wrapper.HttpContext, or
 			},
 		}
 	case "content_block_stop":
-		needClaudeResponseConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-		if !needClaudeResponseConversion {
+		if !NeedsClaudeResponseConversion(ctx) {
 			return nil
 		}
 		var index int

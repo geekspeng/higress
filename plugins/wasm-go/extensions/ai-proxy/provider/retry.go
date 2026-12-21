@@ -49,7 +49,7 @@ func (r *retryOnFailure) FromJson(json gjson.Result) {
 }
 
 func (c *ProviderConfig) IsRetryOnFailureEnabled() bool {
-	return c.retryOnFailure.enabled
+	return c.retryOnFailure != nil && c.retryOnFailure.enabled
 }
 
 func (c *ProviderConfig) retryFailedRequest(activeProvider Provider, ctx wrapper.HttpContext, apiTokenInUse string, apiTokens []string) error {
@@ -57,7 +57,11 @@ func (c *ProviderConfig) retryFailedRequest(activeProvider Provider, ctx wrapper
 	retryClient := createRetryClient()
 	apiName, _ := ctx.GetContext(CtxKeyApiName).(ApiName)
 	ctx.SetContext(ctxRetryCount, 1)
-	return c.sendRetryRequest(ctx, apiName, activeProvider, retryClient, apiTokenInUse, apiTokens)
+	if err := c.sendRetryRequest(ctx, apiName, activeProvider, retryClient, apiTokenInUse, apiTokens); err != nil {
+		ReleaseRetryRequestBody(ctx)
+		return err
+	}
+	return nil
 }
 
 func (c *ProviderConfig) transformResponseHeadersAndBody(ctx wrapper.HttpContext, activeProvider Provider, apiName ApiName, headers http.Header, body []byte) ([][2]string, []byte) {
@@ -87,6 +91,7 @@ func (c *ProviderConfig) retryCall(
 	retryCount, ok := ctx.GetContext(ctxRetryCount).(int)
 	if !ok {
 		log.Errorf("retryCount context value missing or invalid, aborting retry")
+		ReleaseRetryRequestBody(ctx)
 		proxywasm.ResumeHttpResponse()
 		return
 	}
@@ -95,10 +100,11 @@ func (c *ProviderConfig) retryCall(
 	if statusCode == 200 {
 		log.Infof("Retry request succeeded")
 		headers, body := c.transformResponseHeadersAndBody(ctx, activeProvider, apiName, responseHeaders, responseBody)
+		ReleaseRetryRequestBody(ctx)
 		proxywasm.SendHttpResponse(200, headers, body, -1)
 		return
 	} else {
-		log.Infof("The retry request still failed, status: %d, responseHeaders: %v, responseBody: %s", statusCode, responseHeaders, string(responseBody))
+		log.Debugf("The retry request still failed, status: %d, responseHeaders: %v, responseBody: %s", statusCode, responseHeaders, truncateBodyForLog(responseBody, 256))
 	}
 
 	retryCount++
@@ -107,11 +113,13 @@ func (c *ProviderConfig) retryCall(
 		err := c.sendRetryRequest(ctx, apiName, activeProvider, retryClient, apiTokenInUse, apiTokens)
 		if err != nil {
 			log.Errorf("sendRetryRequest failed, err:%v", err)
+			ReleaseRetryRequestBody(ctx)
 			proxywasm.ResumeHttpResponse()
 			return
 		}
 	} else {
 		log.Infof("Reached the maximum retry count: %d", c.retryOnFailure.maxRetries)
+		ReleaseRetryRequestBody(ctx)
 		proxywasm.ResumeHttpResponse()
 		return
 	}
@@ -132,7 +140,7 @@ func (c *ProviderConfig) sendRetryRequest(
 	log.Debugf("Retry request with apiToken: %s", apiTokenInUse)
 	ctx.SetContext(c.failover.ctxApiTokenInUse, apiTokenInUse)
 	requestBody := ctx.GetByteSliceContext(CtxRequestBody, []byte(""))
-	log.Debugf("get original requestBody:%s", requestBody)
+	log.Debugf("get original requestBody length: %d", len(requestBody))
 	modifiedHeaders, modifiedBody, err := c.transformRequestHeadersAndBody(ctx, activeProvider, [][2]string{
 		{"content-type", "application/json"},
 		{":authority", ctx.GetStringContext(CtxRequestHost, "")},

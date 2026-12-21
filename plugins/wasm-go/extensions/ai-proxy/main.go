@@ -269,7 +269,7 @@ func onHttpRequestHeader(ctx wrapper.HttpContext, pluginConfig config.PluginConf
 			// Update apiName to match the new path
 			apiName = provider.ApiNameChatCompletion
 			// Mark that we need to convert response back to Claude format
-			ctx.SetContext("needClaudeResponseConversion", true)
+			ctx.SetContext(provider.CtxKeyNeedClaudeResponseConversion, true)
 			log.Debugf("[Auto Protocol] Claude request detected, provider doesn't support natively, converted path from %s to %s, apiName: %s", path.Path, newPath, apiName)
 		} else if apiName == provider.ApiNameAnthropicMessages {
 			// Provider supports Claude protocol natively, no conversion needed
@@ -305,9 +305,22 @@ func onHttpRequestHeader(ctx wrapper.HttpContext, pluginConfig config.PluginConf
 	// allowing plugins to inspect or modify the response correctly
 	_ = proxywasm.RemoveHttpRequestHeader("Accept-Encoding")
 
-	_, hasRequestBodyHandler := activeProvider.(provider.RequestBodyHandler)
 	hasRequestBody := ctx.HasRequestBody()
-	if hasRequestBody && hasRequestBodyHandler && requestContentLengthExceedsLimit(defaultMaxBodyBytes) {
+	// Only buffer the request body when something downstream actually reads or
+	// rewrites it: provider implements RequestBodyHandler (checked inside
+	// RequestBodyRequired), main-flow gates, and provider-level body-need rules
+	// (providerNeedsRequestBody).
+	// 已知保守过判：RequestBodyRequired 的 firstByteTimeout / stream_options gate
+	// 与 provider 无关（详情见 provider/body_policy.go 对应函数注释）；且 gate 排在
+	// provider 级判定之前，OpenAI 协议非 generic 的 ChatCompletion / Completion
+	// 始终缓冲（含 stream:false，header 阶段拿不到 stream）。
+	needRequestBody := hasRequestBody &&
+		providerConfig.RequestBodyRequired(ctx, activeProvider, apiName)
+	reqLimit := providerConfig.GetMaxRequestBodyBytes()
+	if reqLimit == 0 {
+		reqLimit = defaultMaxBodyBytes
+	}
+	if needRequestBody && requestContentLengthExceedsLimit(reqLimit) {
 		_ = proxywasm.SendHttpResponseWithDetail(
 			http.StatusRequestEntityTooLarge,
 			"request_payload_too_large",
@@ -334,9 +347,9 @@ func onHttpRequestHeader(ctx wrapper.HttpContext, pluginConfig config.PluginConf
 			return types.ActionContinue
 		}
 
-		if hasRequestBody && hasRequestBodyHandler {
+		if needRequestBody {
 			_ = proxywasm.RemoveHttpRequestHeader(headerContentLength)
-			ctx.SetRequestBodyBufferLimit(defaultMaxBodyBytes)
+			ctx.SetRequestBodyBufferLimit(reqLimit)
 			// Delay the header processing to allow changing in OnRequestBody
 			return types.HeaderStopIteration
 		}
@@ -412,9 +425,6 @@ func onHttpRequestBody(ctx wrapper.HttpContext, pluginConfig config.PluginConfig
 		return types.ActionPause
 	}
 
-	// 外部模式在请求体阶段清理入站头，使请求头阶段的其他插件仍能读到身份
-	pluginConfig.GetProviderConfig().SanitizeExternalRequest(ctx)
-
 	// 外部模式不回写入站凭证和原始地址
 	if !pluginConfig.GetProviderConfig().IsExternalMode() {
 		defer func() {
@@ -438,7 +448,7 @@ func onHttpRequestBody(ctx wrapper.HttpContext, pluginConfig config.PluginConfig
 		if providerConfig.IsOpenAIProtocol() && !providerConfig.IsGeneric() && (apiName == provider.ApiNameChatCompletion || apiName == provider.ApiNameCompletion) {
 			newBody = normalizeOpenAiRequestBody(newBody, providerConfig.IsStreamUsageStatsDisabled())
 		}
-		log.Debugf("[onHttpRequestBody] newBody=%s", newBody)
+		log.Debugf("[onHttpRequestBody] newBody length=%d", len(newBody))
 		body = newBody
 		action, err := handler.OnRequestBody(ctx, apiName, body)
 		if err == nil {
@@ -492,32 +502,31 @@ func onHttpResponseHeaders(ctx wrapper.HttpContext, pluginConfig config.PluginCo
 	// Reset ctxApiTokenRequestFailureCount if the request is successful,
 	// the apiToken is removed only when the number of consecutive request failures exceeds the threshold.
 	providerConfig.ResetApiTokenRequestFailureCount(apiTokenInUse)
+	// 2xx response reached: retryOnFailure will not replay the request, release its body copy.
+	provider.ReleaseRetryRequestBody(ctx)
 
+	apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
 	headers := util.GetResponseHeaders()
 	if handler, ok := activeProvider.(provider.TransformResponseHeadersHandler); ok {
-		apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
 		handler.TransformResponseHeaders(ctx, apiName, headers)
 	} else {
 		providerConfig.DefaultTransformResponseHeaders(ctx, headers)
 	}
 	util.ReplaceResponseHeaders(headers)
 
-	_, needHandleBody := activeProvider.(provider.TransformResponseBodyHandler)
-	var needHandleStreamingBody bool
-	_, needHandleStreamingBody = activeProvider.(provider.StreamingResponseBodyHandler)
-	if !needHandleStreamingBody {
-		_, needHandleStreamingBody = activeProvider.(provider.StreamingEventHandler)
+	if providerConfig.ResponseBodyRequired(ctx, activeProvider, apiName) {
+		if provider.IsSSEResponse() {
+			return types.ActionContinue // 流式路径，wrapper 默认逐 chunk
+		}
+		ctx.BufferResponseBody()
+		respLimit := providerConfig.GetMaxResponseBodyBytes()
+		if respLimit == 0 {
+			respLimit = defaultMaxBodyBytes
+		}
+		ctx.SetResponseBodyBufferLimit(respLimit)
+		return types.ActionContinue
 	}
-
-	// Check if we need to read body for Claude response conversion
-	needClaudeConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-
-	if !needHandleBody && !needHandleStreamingBody && !needClaudeConversion {
-		ctx.DontReadResponseBody()
-	} else {
-		checkStream(ctx)
-	}
-
+	ctx.DontReadResponseBody()
 	return types.ActionContinue
 }
 
@@ -529,13 +538,16 @@ func onStreamingResponseBody(ctx wrapper.HttpContext, pluginConfig config.Plugin
 		return chunk
 	}
 
-	promoteThinking := pluginConfig.GetProviderConfig().GetPromoteThinkingOnEmpty()
+	providerConfig := pluginConfig.GetProviderConfig()
+	apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
+	// promoteThinkingOnEmpty 仅作用于 OpenAI 协议的 ChatCompletion；实际提升
+	// 不要求 provider 实现流式 handler，无 handler 时走下面的通用 SSE 分支。
+	promoteThinking := providerConfig.ShouldPromoteThinkingOnEmpty(apiName)
 
 	log.Debugf("[onStreamingResponseBody] provider=%s", activeProvider.GetProviderType())
-	log.Debugf("[onStreamingResponseBody] isLastChunk=%v chunk: %s", isLastChunk, string(chunk))
+	log.Debugf("[onStreamingResponseBody] isLastChunk=%v chunk length=%d", isLastChunk, len(chunk))
 
 	if handler, ok := activeProvider.(provider.StreamingResponseBodyHandler); ok {
-		apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
 		modifiedChunk, err := handler.OnStreamingResponseBody(ctx, apiName, chunk, isLastChunk)
 		if err == nil && modifiedChunk != nil {
 			if promoteThinking {
@@ -551,7 +563,6 @@ func onStreamingResponseBody(ctx wrapper.HttpContext, pluginConfig config.Plugin
 		return chunk
 	}
 	if handler, ok := activeProvider.(provider.StreamingEventHandler); ok {
-		apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
 		events := provider.ExtractStreamingEvents(ctx, chunk)
 		log.Debugf("[onStreamingResponseBody] %d events received", len(events))
 		if len(events) == 0 {
@@ -640,6 +651,9 @@ func onHttpResponseBody(ctx wrapper.HttpContext, pluginConfig config.PluginConfi
 
 	log.Debugf("[onHttpResponseBody] provider=%s", activeProvider.GetProviderType())
 
+	providerConfig := pluginConfig.GetProviderConfig()
+	apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
+
 	if status := ctx.GetStringContext(ctxUpstreamErrorResponseStatus, ""); status != "" {
 		logUpstreamErrorResponse(ctx, activeProvider, status, body)
 		return types.ActionContinue
@@ -648,7 +662,6 @@ func onHttpResponseBody(ctx wrapper.HttpContext, pluginConfig config.PluginConfi
 	var finalBody []byte
 
 	if handler, ok := activeProvider.(provider.TransformResponseBodyHandler); ok {
-		apiName, _ := ctx.GetContext(provider.CtxKeyApiName).(provider.ApiName)
 		transformedBody, err := handler.TransformResponseBody(ctx, apiName, body)
 		if err != nil {
 			_ = util.ErrorHandler("ai-proxy.proc_resp_body_failed", fmt.Errorf("failed to process response body: %v", err))
@@ -659,8 +672,10 @@ func onHttpResponseBody(ctx wrapper.HttpContext, pluginConfig config.PluginConfi
 		finalBody = body
 	}
 
-	// Promote thinking/reasoning to content when content is empty
-	if pluginConfig.GetProviderConfig().GetPromoteThinkingOnEmpty() {
+	// Promote thinking/reasoning to content when content is empty.
+	// 仅 OpenAI 协议的 ChatCompletion 响应需要处理；不要求 provider 实现
+	// TransformResponseBodyHandler（openai / deepseek / generic 等透传型 provider 也会进入这里）。
+	if providerConfig.ShouldPromoteThinkingOnEmpty(apiName) {
 		promoted, err := provider.PromoteThinkingOnEmptyResponse(finalBody)
 		if err != nil {
 			log.Warnf("[promoteThinkingOnEmpty] failed: %v", err)
@@ -730,8 +745,7 @@ func errorResponseBodyForLog(body []byte) (string, bool) {
 
 // Helper function to check if Claude response conversion is needed
 func needsClaudeResponseConversion(ctx wrapper.HttpContext) bool {
-	needClaudeConversion, _ := ctx.GetContext("needClaudeResponseConversion").(bool)
-	return needClaudeConversion
+	return provider.NeedsClaudeResponseConversion(ctx)
 }
 
 // Helper function to convert OpenAI streaming response to Claude format
@@ -833,17 +847,6 @@ func normalizeOpenAiRequestBody(body []byte, disableStreamUsageStats bool) []byt
 		}
 	}
 	return body
-}
-
-func checkStream(ctx wrapper.HttpContext) {
-	contentType, err := proxywasm.GetHttpResponseHeader("Content-Type")
-	if err != nil || !strings.HasPrefix(contentType, "text/event-stream") {
-		if err != nil {
-			log.Errorf("unable to load content-type header from response: %v", err)
-		}
-		ctx.BufferResponseBody()
-		ctx.SetResponseBodyBufferLimit(defaultMaxBodyBytes)
-	}
 }
 
 func getApiName(path string) provider.ApiName {

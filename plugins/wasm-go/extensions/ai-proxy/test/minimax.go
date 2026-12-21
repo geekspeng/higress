@@ -162,7 +162,8 @@ func RunMinimaxBasePathHandlingTests(t *testing.T) {
 		})
 
 		// 测试 Minimax V2 API + basePath removePrefix + original 协议
-		// V2 API 使用 handleRequestBody 而不是 handleRequestBodyByChatCompletionPro
+		// V2 API 使用 handleRequestBody 而不是 handleRequestBodyByChatCompletionPro；
+		// original 协议下该路径不命中 apiName 映射（不支持），不再缓冲请求体，请求头阶段直接透传
 		t.Run("minimax v2 basePath removePrefix with original protocol after body processing", func(t *testing.T) {
 			host, status := test.NewTestHost(minimaxV2BasePathRemovePrefixOriginalConfig)
 			defer host.Reset()
@@ -175,7 +176,7 @@ func RunMinimaxBasePathHandlingTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			require.Equal(t, types.ActionContinue, action)
 
 			// 执行 Body 阶段
 			requestBody := `{"model": "abab5.5-chat", "messages": [{"role": "user", "content": "Hello"}]}`

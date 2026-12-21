@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/higress-group/proxy-wasm-go-sdk/proxywasm"
 	"github.com/higress-group/wasm-go/pkg/log"
@@ -60,7 +61,7 @@ func replaceJsonRequestBody(request interface{}) error {
 }
 
 func replaceRequestBody(body []byte) error {
-	log.Debugf("request body: %s", string(body))
+	log.Debugf("request body length: %d", len(body))
 	err := proxywasm.ReplaceHttpRequestBody(body)
 	if err != nil {
 		return fmt.Errorf("unable to replace the original request body: %v", err)
@@ -222,10 +223,19 @@ func mergeReasoningContent(prev, curr string) string {
 }
 
 func ReplaceResponseBody(body []byte) error {
-	log.Debugf("response body: %s", string(body))
+	log.Debugf("response body length: %d", len(body))
 	err := proxywasm.ReplaceHttpResponseBody(body)
 	if err != nil {
 		return fmt.Errorf("unable to replace the original response body: %v", err)
 	}
 	return nil
+}
+
+// truncateBodyForLog returns a valid UTF-8 string for logging, truncating the
+// body to at most limit bytes when it is longer.
+func truncateBodyForLog(body []byte, limit int) string {
+	if limit > 0 && len(body) > limit {
+		body = body[:limit]
+	}
+	return strings.ToValidUTF8(string(body), "?")
 }

@@ -41,7 +41,8 @@ func RunApiPathRegressionTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// audio/transcriptions 不做请求体处理，跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			pathValue, hasPath := wasmtest.GetHeaderValue(requestHeaders, ":path")
@@ -60,7 +61,8 @@ func RunApiPathRegressionTests(t *testing.T) {
 				{":method", "POST"},
 				{"Content-Type", "application/json"},
 			})
-			require.Equal(t, types.HeaderStopIteration, action)
+			// audio/translations 不做请求体处理，跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			pathValue, hasPath := wasmtest.GetHeaderValue(requestHeaders, ":path")

@@ -94,7 +94,8 @@ func RunConsumerAffinityOnHttpRequestHeadersTests(t *testing.T) {
 				{"x-mse-consumer", "consumer-files"},
 			})
 
-			require.Equal(t, types.HeaderStopIteration, action)
+			// files 不做请求体处理，跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.NotNil(t, requestHeaders)
@@ -118,7 +119,8 @@ func RunConsumerAffinityOnHttpRequestHeadersTests(t *testing.T) {
 				{"x-mse-consumer", "consumer-batches"},
 			})
 
-			require.Equal(t, types.HeaderStopIteration, action)
+			// batches 不做请求体处理，跳过缓冲（返回 ActionContinue）
+			require.Equal(t, types.ActionContinue, action)
 
 			requestHeaders := host.GetRequestHeaders()
 			require.NotNil(t, requestHeaders)
